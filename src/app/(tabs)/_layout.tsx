@@ -3,9 +3,12 @@ import { Tabs } from 'expo-router';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/use-theme';
 import { Platform } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function TabLayout() {
   const colors = useTheme();
+  const insets = useSafeAreaInsets();
+  const bottomInset = Math.max(insets.bottom, Platform.OS === 'ios' ? 20 : 8);
 
   return (
     <Tabs
@@ -17,18 +20,24 @@ export default function TabLayout() {
           backgroundColor: colors.surface,
           borderTopColor: colors.outlineVariant + '30',
           borderTopWidth: 1,
-          height: Platform.OS === 'ios' ? 88 : 64,
-          paddingBottom: Platform.OS === 'ios' ? 28 : 10,
-          paddingTop: 8,
+          height: 64 + bottomInset,
+          paddingBottom: bottomInset,
+          paddingTop: 6,
           elevation: 8,
           shadowColor: '#000',
           shadowOffset: { width: 0, height: -2 },
           shadowOpacity: 0.05,
           shadowRadius: 4,
         },
+        tabBarItemStyle: {
+          paddingVertical: 4,
+          justifyContent: 'center',
+        },
         tabBarLabelStyle: {
           fontSize: 11,
           fontWeight: '700',
+          lineHeight: 15,
+          marginTop: 2,
         },
       }}>
       <Tabs.Screen
@@ -38,9 +47,8 @@ export default function TabLayout() {
           tabBarIcon: ({ color, focused }) => (
             <MaterialIcons
               name="menu-book"
-              size={24}
+              size={22}
               color={focused ? '#F97316' : typeof color === 'string' ? color : '#687076'}
-              style={focused ? { transform: [{ scale: 1.1 }] } : {}}
             />
           ),
         }}
@@ -52,9 +60,8 @@ export default function TabLayout() {
           tabBarIcon: ({ color, focused }) => (
             <MaterialIcons
               name="radar"
-              size={24}
+              size={22}
               color={focused ? '#F97316' : typeof color === 'string' ? color : '#687076'}
-              style={focused ? { transform: [{ scale: 1.1 }] } : {}}
             />
           ),
         }}
@@ -66,9 +73,8 @@ export default function TabLayout() {
           tabBarIcon: ({ color, focused }) => (
             <MaterialIcons
               name="waves"
-              size={24}
+              size={22}
               color={focused ? '#F97316' : typeof color === 'string' ? color : '#687076'}
-              style={focused ? { transform: [{ scale: 1.1 }] } : {}}
             />
           ),
         }}
@@ -80,9 +86,8 @@ export default function TabLayout() {
           tabBarIcon: ({ color, focused }) => (
             <MaterialIcons
               name="settings"
-              size={24}
+              size={22}
               color={focused ? '#F97316' : typeof color === 'string' ? color : '#687076'}
-              style={focused ? { transform: [{ scale: 1.1 }] } : {}}
             />
           ),
         }}
