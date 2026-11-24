@@ -20,7 +20,7 @@ export default function TabLayout() {
           backgroundColor: colors.surface,
           borderTopColor: colors.outlineVariant + '30',
           borderTopWidth: 1,
-          height: 64 + bottomInset,
+          height: 68 + bottomInset,
           paddingBottom: bottomInset,
           paddingTop: 6,
           elevation: 8,
@@ -30,14 +30,20 @@ export default function TabLayout() {
           shadowRadius: 4,
         },
         tabBarItemStyle: {
-          paddingVertical: 4,
+          height: 58,
+          paddingVertical: 2,
           justifyContent: 'center',
+        },
+        tabBarIconStyle: {
+          height: 24,
+          marginBottom: 2,
         },
         tabBarLabelStyle: {
           fontSize: 11,
           fontWeight: '700',
           lineHeight: 15,
-          marginTop: 2,
+          minHeight: 16,
+          marginTop: 0,
         },
       }}>
       <Tabs.Screen
