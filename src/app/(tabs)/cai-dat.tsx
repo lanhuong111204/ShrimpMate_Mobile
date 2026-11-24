@@ -21,7 +21,7 @@ import { useAuth } from '@/context/auth-context';
 export default function ScreenSettings() {
   const colors = useTheme();
   const router = useRouter();
-  const { user, refreshUserProfile, changePassword, updateProfile, logout } = useAuth();
+  const { user, isAuthenticated, isOfflineMode, refreshUserProfile, changePassword, updateProfile, logout } = useAuth();
   const { farmInfo, inventory, dispenseFeedBag, addInventoryItem, hopperKg, selectedFarm, ponds } = useFarm();
 
   // Active segment: 'account' (Tài khoản & Bảo mật) | 'supplies' (Kho vật tư)
@@ -48,8 +48,10 @@ export default function ScreenSettings() {
 
   // Auto-refresh user profile on mount
   useEffect(() => {
-    refreshUserProfile();
-  }, []);
+    if (isAuthenticated && !isOfflineMode) {
+      void refreshUserProfile();
+    }
+  }, [isAuthenticated, isOfflineMode]);
 
   const getRoleLabel = (role?: string) => {
     switch (role) {
@@ -64,6 +66,7 @@ export default function ScreenSettings() {
   };
 
   const handleRefreshProfile = async () => {
+    if (!isAuthenticated || isOfflineMode) return;
     setIsRefreshingProfile(true);
     try {
       await refreshUserProfile();

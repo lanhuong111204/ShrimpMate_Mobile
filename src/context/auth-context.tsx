@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { apiClient } from '@/api/client';
 import { authService } from '@/api/services/auth.service';
 import { AppConfig } from '@/constants/config';
@@ -39,6 +39,8 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const isLoggingOutRef = useRef(false);
+  const isOfflineMode = user?.role === 'guest_offline' || user?.id === 'usr_offline';
 
   useEffect(() => {
     // Đăng ký lắng nghe sự kiện hết hạn phiên đăng nhập từ ApiClient (401 refresh failed)
@@ -53,8 +55,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     async function initAuth() {
       try {
+        const token = await Storage.getItem(AppConfig.storageKeys.authToken);
+        if (!token) {
+          setUser(null);
+          return;
+        }
+
         const currentUser = await authService.getMe();
         if (currentUser) {
+          if (token === 'offline_session_shrimpmate') {
+            setUser(currentUser);
+            return;
+          }
+
           // Cold boot guard: Nếu user là admin hoặc manager thì lập tức hủy phiên
           if (currentUser.role === 'admin' || currentUser.role === 'manager') {
             await authService.logout();
@@ -92,6 +105,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const login = async (credentials: LoginRequest) => {
+    isLoggingOutRef.current = false;
     setIsLoading(true);
     try {
       const response = await authService.login(credentials);
@@ -150,6 +164,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const register = async (data: RegisterRequest) => {
+    isLoggingOutRef.current = false;
     setIsLoading(true);
     try {
       const response = await authService.register(data);
@@ -237,9 +252,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const refreshUserProfile = async (): Promise<User | null> => {
+    if (!user || isOfflineMode || isLoggingOutRef.current) {
+      return null;
+    }
     try {
       const updatedUser = await authService.getMe();
-      if (updatedUser) {
+      if (updatedUser && !isLoggingOutRef.current) {
         setUser(updatedUser);
       }
       return updatedUser;
@@ -249,6 +267,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const loginOffline = async () => {
+    isLoggingOutRef.current = false;
     setIsLoading(true);
     try {
       const response = await authService.loginOffline();
@@ -259,6 +278,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
+    isLoggingOutRef.current = true;
     setIsLoading(true);
     try {
       await authService.logout();
@@ -274,7 +294,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         isLoading,
         isAuthenticated: !!user,
-        isOfflineMode: user?.role === 'guest_offline' || user?.id === 'usr_offline',
+        isOfflineMode,
         isFirstLogin: Boolean(user?.mustChangePassword || user?.isFirstLogin),
         login,
         register,
