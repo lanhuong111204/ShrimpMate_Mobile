@@ -220,13 +220,23 @@ export const authService = {
   },
 
   async getMe(): Promise<User | null> {
+    const token = await Storage.getItem(AppConfig.storageKeys.authToken);
+    if (!token) {
+      return null;
+    }
+
+    if (token === 'offline_session_shrimpmate') {
+      const cached = await Storage.getJSON<User>(AppConfig.storageKeys.userData);
+      return cached ? normalizeUser(cached) : null;
+    }
+
     try {
       const response = await apiClient.get<User>(Endpoints.auth.me);
       if (response.data) {
         normalizeUser(response.data);
         await Storage.setJSON(AppConfig.storageKeys.userData, response.data);
       }
-      return response.data;
+      return response.data ?? null;
     } catch {
       const cached = await Storage.getJSON<User>(AppConfig.storageKeys.userData);
       return cached ? normalizeUser(cached) : null;
