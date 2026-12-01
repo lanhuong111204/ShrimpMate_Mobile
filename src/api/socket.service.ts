@@ -85,6 +85,21 @@ class SocketService {
   private feedingCompletedListeners = new Set<(payload: FeedingCompletedSocketPayload) => void>();
   private alertNewListeners = new Set<(payload: AlertItem) => void>();
   private deviceStatusListeners = new Set<(payload: DeviceStatusSocketPayload) => void>();
+  private connectionListeners = new Set<(connected: boolean, reason?: string) => void>();
+
+  private notifyConnection(connected: boolean, reason?: string): void {
+    this.connectionListeners.forEach((handler) => handler(connected, reason));
+  }
+
+  private resolveSocketOrigin(): string {
+    const raw = (AppConfig.socketUrl || AppConfig.apiBaseUrl || '').trim().replace(/\/+$/, '');
+    // socket.io-client handles http(s) origins most reliably across React Native & Web transports
+    return raw.replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:');
+  }
+
+  isConnected(): boolean {
+    return Boolean(this.socket?.connected);
+  }
 
   async connect(): Promise<void> {
     if (this.connectPromise) {
@@ -123,7 +138,7 @@ class SocketService {
           this.socket = null;
         }
 
-        const baseUrl = AppConfig.apiBaseUrl.replace(/\/+$/, '');
+        const baseUrl = this.resolveSocketOrigin();
         this.currentToken = rawToken;
 
         const socket = io(`${baseUrl}/`, {
@@ -133,6 +148,7 @@ class SocketService {
           reconnectionAttempts: Infinity,
           reconnectionDelay: 1000,
           reconnectionDelayMax: 10000,
+          timeout: 10000,
         });
 
         this.reconnectAttemptHandler = () => {
@@ -155,8 +171,32 @@ class SocketService {
         socket.io.on('reconnect_attempt', this.reconnectAttemptHandler);
 
         socket.on('connect', () => {
+          if (__DEV__) {
+            console.log(`[WS] Connected (${socket.id}) -> ${baseUrl}`);
+          }
+          this.notifyConnection(true);
           if (this.activePondId) {
-            socket.emit('join:pond', { pondId: this.activePondId });
+            this.emitJoinPond(socket, this.activePondId);
+          }
+        });
+
+        socket.on('disconnect', (reason: string) => {
+          if (__DEV__) {
+            console.warn(`[WS] Disconnected: ${reason}`);
+          }
+          this.notifyConnection(false, reason);
+        });
+
+        socket.on('connect_error', (err: Error) => {
+          if (__DEV__) {
+            console.warn(`[WS] Connect error (${baseUrl}): ${err?.message || err}`);
+          }
+          this.notifyConnection(false, err?.message || 'connect_error');
+        });
+
+        socket.on('error', (err: unknown) => {
+          if (__DEV__) {
+            console.warn('[WS] Server error event:', err);
           }
         });
 
@@ -193,6 +233,14 @@ class SocketService {
     return this.connectPromise;
   }
 
+  private emitJoinPond(socket: Socket, pondId: string): void {
+    socket.emit('join:pond', { pondId }, (ack?: { success?: boolean; message?: string }) => {
+      if (__DEV__ && ack && ack.success === false) {
+        console.warn(`[WS] join:pond rejected for ${pondId}:`, ack.message);
+      }
+    });
+  }
+
   disconnect(): void {
     if (this.activePondId && this.socket?.connected) {
       this.socket.emit('leave:pond', { pondId: this.activePondId });
@@ -207,6 +255,7 @@ class SocketService {
       this.socket.removeAllListeners();
       this.socket.disconnect();
       this.socket = null;
+      this.notifyConnection(false, 'manual_disconnect');
     }
   }
 
@@ -218,7 +267,7 @@ class SocketService {
     }
     this.activePondId = pondId;
     if (this.socket?.connected) {
-      this.socket.emit('join:pond', { pondId });
+      this.emitJoinPond(this.socket, pondId);
     }
   }
 
@@ -264,6 +313,13 @@ class SocketService {
     this.deviceStatusListeners.add(handler);
     return () => {
       this.deviceStatusListeners.delete(handler);
+    };
+  }
+
+  onConnectionChange(handler: (connected: boolean, reason?: string) => void): Unsubscribe {
+    this.connectionListeners.add(handler);
+    return () => {
+      this.connectionListeners.delete(handler);
     };
   }
 }

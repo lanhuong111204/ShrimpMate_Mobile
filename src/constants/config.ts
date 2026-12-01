@@ -16,11 +16,21 @@ const resolveApiBaseUrl = (): string => {
   return Platform.OS === 'android' ? 'http://10.0.2.2:3000' : 'http://localhost:3000';
 };
 
+const resolveSocketUrl = (apiBaseUrl: string): string => {
+  const configured = process.env.EXPO_PUBLIC_SOCKET_URL?.trim();
+  if (configured) {
+    return configured;
+  }
+  return apiBaseUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+};
+
+const resolvedApiBaseUrl = resolveApiBaseUrl();
+
 export const AppConfig = {
   appName: 'ShrimpMate Mobile',
   version: '1.0.0',
-  apiBaseUrl: resolveApiBaseUrl(),
-  socketUrl: process.env.EXPO_PUBLIC_SOCKET_URL || 'ws://localhost:3000',
+  apiBaseUrl: resolvedApiBaseUrl,
+  socketUrl: resolveSocketUrl(resolvedApiBaseUrl),
   requestTimeoutMs: 8000,
   storageKeys: {
     authToken: '@shrimpmate_auth_token',

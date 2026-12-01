@@ -593,6 +593,11 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
     loadFarmsAndPonds();
   }, [loadFarmsAndPonds]);
 
+  const loadPondOperationalDataRef = useRef(loadPondOperationalData);
+  useEffect(() => {
+    loadPondOperationalDataRef.current = loadPondOperationalData;
+  }, [loadPondOperationalData]);
+
   // Kết nối WebSocket thời gian thực khi đã đăng nhập trực tuyến
   useEffect(() => {
     if (!isAuthenticated || isOfflineMode) {
@@ -780,7 +785,7 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
           seenCompletedIdsRef.current.add(dedupeKey);
         }
         setLiveFeedingProgress(null);
-        void loadPondOperationalData(payload.pondId, { silent: true });
+        void loadPondOperationalDataRef.current(payload.pondId, { silent: true });
       }
     );
 
@@ -832,7 +837,7 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
       unsubAlertNew();
       socketService.disconnect();
     };
-  }, [isAuthenticated, isOfflineMode, loadPondOperationalData]);
+  }, [isAuthenticated, isOfflineMode]);
 
   // Tham gia room WebSocket theo ao đang chọn
   useEffect(() => {
