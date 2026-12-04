@@ -68,9 +68,7 @@ export const alertService = {
         : raw && Array.isArray(raw.data)
         ? raw.data
         : [];
-      if (list.length > 0) {
-        await Storage.setJSON(AppConfig.storageKeys.cachedAlerts, list);
-      }
+      await Storage.setJSON(AppConfig.storageKeys.cachedAlerts, list);
       return list;
     } catch {
       const cached = await Storage.getJSON<AlertItem[]>(AppConfig.storageKeys.cachedAlerts);

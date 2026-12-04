@@ -615,7 +615,10 @@ export default function ScreenSettings() {
                   <Text style={styles.dispenseBadgeText}>NẠP NHANH BỜ AO</Text>
                 </View>
                 <Text style={styles.hopperStatusText}>
-                  Thùng máy hiện có: <Text style={{ fontWeight: '900', color: '#F97316' }}>{hopperKg} kg</Text>
+                  Thùng máy hiện có:{' '}
+                  <Text style={{ fontWeight: '900', color: '#F97316' }}>
+                    {hopperKg !== null ? `${hopperKg.toFixed(1)} kg` : 'Chưa có dữ liệu'}
+                  </Text>
                 </Text>
               </View>
 

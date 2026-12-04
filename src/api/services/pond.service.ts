@@ -17,6 +17,7 @@ import {
   FeedingScheduleRecommendation,
   TriggerFeedingRequest,
 } from '@/types/feeding';
+import { TodayFeedingSummary } from '@/utils/feeding-metrics';
 import { EvaluateSafetyRequest, EvaluateSafetyResponse } from '@/types/safety-rule';
 import { Device, EmergencyStopResponse } from '@/types/device';
 import { CropSeason, CropSeasonStatistics } from '@/types/crop-season';
@@ -95,9 +96,9 @@ function normalizeFeedingRecords(items: any[]): FeedingRecord[] {
     ...rec,
     requestedAmountKg: Number(rec.requestedAmountKg) || 0,
     actualAmountKg:
-      rec.actualAmountKg !== undefined && rec.actualAmountKg !== null
-        ? Number(rec.actualAmountKg) || 0
-        : 0,
+      rec.actualAmountKg !== undefined && rec.actualAmountKg !== null && rec.actualAmountKg !== ''
+        ? Number(rec.actualAmountKg)
+        : null,
     leftoverPercent:
       rec.leftoverPercent !== undefined && rec.leftoverPercent !== null
         ? Number(rec.leftoverPercent)
@@ -366,7 +367,7 @@ export const pondService = {
         currentDo: toNullableNumber(item.currentDo),
         predictedDo1h: toNullableNumber(item.predictedDo1h),
         predictedDo2h: toNullableNumber(item.predictedDo2h),
-        riskLevel: String(item.riskLevel ?? 'low'),
+        riskLevel: String(item.riskLevel ?? 'NORMAL').toUpperCase(),
         adaptiveAction: String(item.adaptiveAction ?? ''),
         decision: item.decision ?? 'allowed',
         reasons: Array.isArray(item.reasons) ? item.reasons : [],
@@ -437,9 +438,7 @@ export const pondService = {
         ? raw.data
         : [];
       const normalized = normalizeSchedules(list);
-      if (normalized.length > 0) {
-        await Storage.setJSON(`${AppConfig.storageKeys.cachedSchedules}_${pondId}`, normalized);
-      }
+      await Storage.setJSON(`${AppConfig.storageKeys.cachedSchedules}_${pondId}`, normalized);
       return normalized;
     } catch {
       const cached = await Storage.getJSON<any[]>(
@@ -464,6 +463,22 @@ export const pondService = {
   },
 
   /**
+   * 9.1c. Lấy tổng hợp cho ăn trong ngày hôm nay (GET /ponds/:pondId/feeding-summary/today)
+   */
+  async getTodayFeedingSummary(pondId: string): Promise<TodayFeedingSummary | null> {
+    try {
+      const res = await apiClient.get<any>(Endpoints.feedings.todaySummary(pondId));
+      const data = res.data?.data ?? res.data;
+      if (!data || typeof data.totalFedTodayKg !== 'number') {
+        return null;
+      }
+      return data as TodayFeedingSummary;
+    } catch {
+      return null;
+    }
+  },
+
+  /**
    * 9.4. Lịch sử nhật ký các lần cho ăn (GET /ponds/:pondId/feeding-records)
    */
   async getFeedingRecords(pondId: string): Promise<FeedingRecord[]> {
@@ -476,9 +491,7 @@ export const pondService = {
         ? raw.data
         : [];
       const normalized = normalizeFeedingRecords(list);
-      if (normalized.length > 0) {
-        await Storage.setJSON(`${AppConfig.storageKeys.cachedRecords}_${pondId}`, normalized);
-      }
+      await Storage.setJSON(`${AppConfig.storageKeys.cachedRecords}_${pondId}`, normalized);
       return normalized;
     } catch {
       const cached = await Storage.getJSON<any[]>(
@@ -646,6 +659,19 @@ export const pondService = {
     mode: 'automatic' | 'manual' | 'emergency_stop'
   ): Promise<Device> {
     const response = await apiClient.patch<Device>(Endpoints.devices.update(deviceId), { mode });
+    return response.data;
+  },
+
+  /**
+   * 7.6b. Cập nhật metadata thiết bị (PATCH /devices/:id) — đồng bộ dung tích thùng cám
+   */
+  async updateDeviceMetadata(
+    deviceId: string,
+    metadata: Record<string, any>
+  ): Promise<Device> {
+    const response = await apiClient.patch<Device>(Endpoints.devices.update(deviceId), {
+      metadata,
+    });
     return response.data;
   },
 

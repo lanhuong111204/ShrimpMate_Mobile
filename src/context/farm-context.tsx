@@ -34,6 +34,15 @@ import { FeedingRecord, FeedingSchedule, FeedingSource, FeedingStatus } from '@/
 import { EvaluateSafetyResponse } from '@/types/safety-rule';
 import { Device, DeviceMode, DeviceStatus } from '@/types/device';
 import { AlertItem, AlertSummary } from '@/types/alert';
+import {
+  getDispensedAmountKg,
+  getLocalDateKey,
+  isDispensedFeedingRecord,
+  isScheduledForDay,
+  summarizeTodayFeeding,
+  TodayFeedingSummary,
+  toNumOrNull,
+} from '@/utils/feeding-metrics';
 
 export interface FarmInfo {
   farmerName: string;
@@ -139,9 +148,16 @@ interface FarmContextType {
   addExtraMeal: (kg: number, note: string) => Promise<void>;
   dispensedKg: number;
   targetKg: number;
+  todayFedKg: number;
+  todayTargetKg: number;
+  todayRemainingKg: number;
+  dispensedSessionsToday: number;
+  runningSessionsToday: number;
+  enabledSchedulesTodayCount: number;
   feederPaused: boolean;
   feederRadius: '3m' | '6m' | '9m';
-  hopperKg: number;
+  hopperKg: number | null;
+  maxHopperKg: number;
   isEmergencyStopped: boolean;
   liveFeedingProgress: {
     progressPercent?: number;
@@ -172,6 +188,94 @@ function getPeriodFromTime(timeOfDay: string): 'Sáng' | 'Trưa' | 'Chiều' | '
   if (hour < 14) return 'Trưa';
   if (hour < 18) return 'Chiều';
   return 'Tối';
+}
+
+function buildFeedMealsForToday(
+  schedules: FeedingSchedule[],
+  records: FeedingRecord[],
+  aiRec: AiRecommendation | null
+): FeedingMeal[] {
+  const today = new Date();
+  const todayKey = getLocalDateKey(today);
+  const todayDay = today.getDay();
+
+  const todayRecords = records
+    .filter((r) => Boolean(r.startedAt) && getLocalDateKey(r.startedAt) === todayKey)
+    .sort(
+      (a, b) =>
+        new Date(b.startedAt || 0).getTime() - new Date(a.startedAt || 0).getTime()
+    );
+
+  const sortedSchedules = [...schedules].sort((a, b) =>
+    String(a.timeOfDay || '').localeCompare(String(b.timeOfDay || ''))
+  );
+
+  const scheduledMeals: FeedingMeal[] = sortedSchedules.map((sch, idx) => {
+    const schRecords = todayRecords.filter((r) => r.scheduleId === sch.id);
+    const isRunning = schRecords.some((r) => r.status === 'running');
+    const isDone = !isRunning && schRecords.some((r) => isDispensedFeedingRecord(r));
+    const dispensedKg = Number(
+      schRecords.reduce((sum, r) => sum + getDispensedAmountKg(r), 0).toFixed(2)
+    );
+    const period = getPeriodFromTime(sch.timeOfDay);
+    const scheduledToday = isScheduledForDay(sch, todayDay);
+    const isAiSlot = scheduledToday && (idx === sortedSchedules.length - 2 || period === 'Chiều');
+
+    return {
+      id: sch.id,
+      time: String(sch.timeOfDay || '').slice(0, 5),
+      name: sch.name || `Cữ ${idx + 1} (${period})`,
+      period,
+      status: isRunning
+        ? 'active'
+        : isDone
+        ? 'completed'
+        : isAiSlot && aiRec
+        ? 'ai_suggested'
+        : 'pending',
+      feedType: 'Cám số 2 hạt nổi (Grobest)',
+      targetKg: Number(sch.feedAmountKg) || 0,
+      dispensedKg,
+      speedKgPerMin:
+        sch.spreadRateKgPerMinute !== undefined
+          ? Number(sch.spreadRateKgPerMinute) || 0
+          : undefined,
+      aiSuggestedKg: isAiSlot && aiRec ? Number(aiRec.predictedFeedAmountKg) || 0 : undefined,
+      notes:
+        schRecords[0]?.safetyReason ||
+        (!sch.isEnabled
+          ? 'Tạm ngưng'
+          : !scheduledToday
+          ? 'Không chạy hôm nay'
+          : 'Lịch tự động đang bật'),
+    };
+  });
+
+  const adhocMeals: FeedingMeal[] = todayRecords
+    .filter((r) => !r.scheduleId && (isDispensedFeedingRecord(r) || r.status === 'running'))
+    .map((r) => {
+      const startDate = new Date(r.startedAt);
+      const hh = String(startDate.getHours()).padStart(2, '0');
+      const mm = String(startDate.getMinutes()).padStart(2, '0');
+      const timeStr = Number.isNaN(startDate.getTime()) ? '--:--' : `${hh}:${mm}`;
+      const period = getPeriodFromTime(timeStr);
+      const isRunning = r.status === 'running';
+      const dispensedKg = getDispensedAmountKg(r);
+
+      return {
+        id: r.id,
+        time: timeStr,
+        name: r.source === 'ai' ? 'Cữ Cho Ăn AI' : 'Cữ Cho Ăn Thủ Công',
+        period,
+        status: isRunning ? 'active' : 'completed',
+        feedType: r.source === 'ai' ? 'Đề xuất AI' : 'Cho ăn thủ công',
+        targetKg: Number(r.requestedAmountKg) || 0,
+        dispensedKg,
+        notes: r.safetyReason || 'Cho ăn bổ sung trong ngày',
+      };
+    });
+
+  return [...adhocMeals, ...scheduledMeals];
 }
 
 function computeAlertSummaryFromList(items: AlertItem[]): AlertSummary {
@@ -239,9 +343,16 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [dispensedKg, setDispensedKg] = useState<number>(0);
   const [targetKg, setTargetKg] = useState<number>(0);
+  const [todayFedKg, setTodayFedKg] = useState<number>(0);
+  const [todayTargetKg, setTodayTargetKg] = useState<number>(0);
+  const [todayRemainingKg, setTodayRemainingKg] = useState<number>(0);
+  const [dispensedSessionsToday, setDispensedSessionsToday] = useState<number>(0);
+  const [runningSessionsToday, setRunningSessionsToday] = useState<number>(0);
+  const [enabledSchedulesTodayCount, setEnabledSchedulesTodayCount] = useState<number>(0);
   const [feederPaused, setFeederPaused] = useState<boolean>(false);
   const [feederRadius, setFeederRadius] = useState<'3m' | '6m' | '9m'>('6m');
-  const [hopperKg, setHopperKg] = useState<number>(0);
+  const [hopperKg, setHopperKg] = useState<number | null>(null);
+  const [maxHopperKg, setMaxHopperKg] = useState<number>(70);
   const [isEmergencyStopped, setIsEmergencyStopped] = useState<boolean>(false);
   const [liveFeedingProgress, setLiveFeedingProgress] = useState<{
     progressPercent?: number;
@@ -257,6 +368,12 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
   const latestTelemetryRef = useRef<TelemetryReading | null>(null);
   const alertsRef = useRef<AlertItem[]>([]);
   const dispensedKgRef = useRef<number>(0);
+  const feedingSchedulesRef = useRef<FeedingSchedule[]>([]);
+  const feedingRecordsRef = useRef<FeedingRecord[]>([]);
+  const latestAiRecommendationRef = useRef<AiRecommendation | null>(null);
+  const feederDeviceRef = useRef<Device | null>(null);
+  const hopperKgRef = useRef<number | null>(null);
+  const maxHopperKgRef = useRef<number>(70);
   const seenAlertIdsRef = useRef<Set<string>>(new Set());
   const seenAlertEventKeysRef = useRef<Set<string>>(new Set());
   const seenCompletedIdsRef = useRef<Set<string>>(new Set());
@@ -286,11 +403,50 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
     dispensedKgRef.current = dispensedKg;
   }, [dispensedKg]);
 
+  useEffect(() => {
+    feedingSchedulesRef.current = feedingSchedules;
+  }, [feedingSchedules]);
+
+  useEffect(() => {
+    feedingRecordsRef.current = feedingRecords;
+  }, [feedingRecords]);
+
+  useEffect(() => {
+    latestAiRecommendationRef.current = latestAiRecommendation;
+  }, [latestAiRecommendation]);
+
+  useEffect(() => {
+    feederDeviceRef.current = feederDevice;
+  }, [feederDevice]);
+
+  useEffect(() => {
+    hopperKgRef.current = hopperKg;
+  }, [hopperKg]);
+
+  useEffect(() => {
+    maxHopperKgRef.current = maxHopperKg;
+  }, [maxHopperKg]);
+
+  const applyDailyFeedingSummary = useCallback((summary: TodayFeedingSummary) => {
+    dispensedKgRef.current = summary.totalFedTodayKg;
+    setDispensedKg(summary.totalFedTodayKg);
+    setTargetKg(summary.targetTodayKg);
+    setTodayFedKg(summary.totalFedTodayKg);
+    setTodayTargetKg(summary.targetTodayKg);
+    setTodayRemainingKg(summary.remainingTargetTodayKg);
+    setDispensedSessionsToday(summary.dispensedSessionsToday);
+    setRunningSessionsToday(summary.runningSessionsToday);
+    setEnabledSchedulesTodayCount(summary.enabledSchedulesTodayCount);
+  }, []);
+
   const clearPondOperationalState = useCallback(() => {
     fetchSeqRef.current += 1;
     latestTelemetryRef.current = null;
     alertsRef.current = [];
     dispensedKgRef.current = 0;
+    feedingSchedulesRef.current = [];
+    feedingRecordsRef.current = [];
+    latestAiRecommendationRef.current = null;
     setLatestTelemetry(null);
     setLatestAiRecommendation(null);
     setPredictedTrends(null);
@@ -303,7 +459,16 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
     setAlertSummary(null);
     setDispensedKg(0);
     setTargetKg(0);
-    setHopperKg(0);
+    setTodayFedKg(0);
+    setTodayTargetKg(0);
+    setTodayRemainingKg(0);
+    setDispensedSessionsToday(0);
+    setRunningSessionsToday(0);
+    setEnabledSchedulesTodayCount(0);
+    hopperKgRef.current = null;
+    maxHopperKgRef.current = 70;
+    setHopperKg(null);
+    setMaxHopperKg(70);
     setFeederPaused(false);
     setIsEmergencyStopped(false);
     setLiveFeedingProgress(null);
@@ -328,6 +493,7 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
           devices,
           schedules,
           records,
+          beSummary,
           pondAlerts,
           summary,
         ] = await Promise.all([
@@ -337,6 +503,7 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
           pondService.getDevicesByPond(pondId),
           pondService.getFeedingSchedules(pondId),
           pondService.getFeedingRecords(pondId),
+          pondService.getTodayFeedingSummary(pondId).catch(() => null),
           alertService.getPondAlerts(pondId),
           alertService.getAlertSummary(pondId),
         ]);
@@ -372,6 +539,7 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
         }
 
         // 2. Cập nhật Khuyến nghị AI & Xu hướng DO
+        latestAiRecommendationRef.current = aiRec;
         setLatestAiRecommendation(aiRec);
         setPredictedTrends(trends);
 
@@ -381,74 +549,37 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
         if (feeder) {
           setIsEmergencyStopped(feeder.mode === 'emergency_stop');
           setFeederPaused(feeder.mode === 'manual' || feeder.mode === 'emergency_stop');
-          const rawHopper = feeder.metadata?.hopperKg ?? feeder.metadata?.hopperCapacityKg;
-          if (rawHopper !== undefined && rawHopper !== null && !isNaN(Number(rawHopper))) {
-            setHopperKg(Math.min(150, Number(rawHopper)));
-          } else {
-            setHopperKg(0);
-          }
+          const resolvedMaxHopper =
+            toNumOrNull(feeder.metadata?.maxHopperKg ?? feeder.metadata?.hopperCapacityKg) ?? 70;
+          maxHopperKgRef.current = resolvedMaxHopper;
+          setMaxHopperKg(resolvedMaxHopper);
+          const parsedHopper = toNumOrNull(feeder.metadata?.hopperKg);
+          const resolvedHopper =
+            parsedHopper !== null ? Math.min(resolvedMaxHopper, Math.max(0, parsedHopper)) : null;
+          hopperKgRef.current = resolvedHopper;
+          setHopperKg(resolvedHopper);
         } else {
           setIsEmergencyStopped(false);
           setFeederPaused(false);
-          setHopperKg(0);
+          maxHopperKgRef.current = 70;
+          setMaxHopperKg(70);
+          hopperKgRef.current = null;
+          setHopperKg(null);
         }
 
-        // 4. Cập nhật Lịch ăn & Nhật ký cho ăn
+        // 4. Cập nhật Lịch ăn & Nhật ký cho ăn theo quy tắc chuẩn
+        feedingSchedulesRef.current = schedules;
+        feedingRecordsRef.current = records;
         setFeedingSchedules(schedules);
         setFeedingRecords(records);
 
-        if (schedules.length > 0) {
-          const mappedMeals: FeedingMeal[] = schedules.map((sch, idx) => {
-            const matchingRecord = records.find((r) => r.scheduleId === sch.id);
-            const isRunning = matchingRecord?.status === 'running';
-            const isDone = matchingRecord?.status === 'completed';
-            const period = getPeriodFromTime(sch.timeOfDay);
-            const isAiSlot = idx === schedules.length - 2 || period === 'Chiều';
-            return {
-              id: sch.id,
-              time: sch.timeOfDay,
-              name: sch.name || `Cữ ${idx + 1} (${period})`,
-              period,
-              status: isRunning
-                ? 'active'
-                : isDone
-                ? 'completed'
-                : isAiSlot && aiRec
-                ? 'ai_suggested'
-                : 'pending',
-              feedType: 'Cám số 2 hạt nổi (Grobest)',
-              targetKg: Number(sch.feedAmountKg) || 0,
-              dispensedKg: matchingRecord
-                ? Number(matchingRecord.actualAmountKg) || 0
-                : isDone
-                ? Number(sch.feedAmountKg) || 0
-                : 0,
-              speedKgPerMin:
-                sch.spreadRateKgPerMinute !== undefined
-                  ? Number(sch.spreadRateKgPerMinute) || 0
-                  : undefined,
-              aiSuggestedKg: isAiSlot && aiRec ? Number(aiRec.predictedFeedAmountKg) || 0 : undefined,
-              notes:
-                matchingRecord?.safetyReason ||
-                (sch.isEnabled ? 'Lịch tự động đang bật' : 'Tạm ngưng'),
-            };
-          });
-          setFeedMeals(mappedMeals);
-        } else {
-          setFeedMeals([]);
-        }
+        setFeedMeals(buildFeedMealsForToday(schedules, records, aiRec));
 
-        const activeRec = records.find((r) => r.status === 'running') || records[0];
-        if (activeRec) {
-          const nextDispensed = Number(activeRec.actualAmountKg) || 0;
-          dispensedKgRef.current = nextDispensed;
-          setDispensedKg(nextDispensed);
-          setTargetKg(Number(activeRec.requestedAmountKg) || 0);
-        } else {
-          dispensedKgRef.current = 0;
-          setDispensedKg(0);
-          setTargetKg(0);
-        }
+        const dailySummary =
+          beSummary && typeof beSummary.totalFedTodayKg === 'number'
+            ? beSummary
+            : summarizeTodayFeeding(schedules, records);
+        applyDailyFeedingSummary(dailySummary);
 
         // 5. Cảnh báo (ghi nhận ID đã tải để deduplicate sự kiện WebSocket)
         pondAlerts.forEach((a) => {
@@ -487,7 +618,7 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    []
+    [applyDailyFeedingSummary]
   );
 
   /**
@@ -692,7 +823,11 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
           setFeederPaused(nextMode === 'manual' || nextMode === 'emergency_stop');
         }
 
-        if (payload.status === 'completed' || payload.status === 'stopped') {
+        if (
+          payload.status === 'completed' ||
+          payload.status === 'stopped' ||
+          payload.status === 'failed'
+        ) {
           setLiveFeedingProgress(null);
         } else if (
           payload.progressPercent !== undefined ||
@@ -707,34 +842,77 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
           }));
         }
 
-        if (payload.recordId) {
+        if (payload.hopperKg !== undefined && payload.hopperKg !== null) {
+          const parsedHopper = toNumOrNull(payload.hopperKg);
+          if (parsedHopper !== null) {
+            const clamped = Math.min(maxHopperKgRef.current, Math.max(0, parsedHopper));
+            hopperKgRef.current = clamped;
+            setHopperKg(clamped);
+          }
+        }
+
+        const recordId = payload.recordId || payload.id;
+        if (recordId) {
           const nextStatus = payload.status as FeedingStatus | undefined;
-          setFeedingRecords((prev) => {
-            const idx = prev.findIndex((r) => r.id === payload.recordId);
-            if (idx === -1) return prev;
+          const prevRecords = feedingRecordsRef.current;
+          const idx = prevRecords.findIndex((r) => r.id === recordId);
+          let nextRecords: FeedingRecord[];
+
+          if (idx === -1) {
+            const createdRecord: FeedingRecord = {
+              id: recordId,
+              pondId: payload.pondId && payload.pondId !== 'all' ? payload.pondId : currentPondId,
+              deviceId: payload.deviceId ?? null,
+              scheduleId: payload.scheduleId ?? null,
+              startedAt: payload.emittedAt || new Date().toISOString(),
+              finishedAt: payload.finishedAt ?? null,
+              requestedAmountKg:
+                toNumOrNull(payload.requestedAmountKg ?? payload.feedAmountKg) ?? 0,
+              actualAmountKg:
+                payload.actualAmountKg !== undefined && payload.actualAmountKg !== null
+                  ? Number(payload.actualAmountKg)
+                  : null,
+              source: payload.scheduleId ? 'schedule' : 'manual',
+              status: nextStatus || 'running',
+              safetyDecision: (payload.safetyDecision as FeedingRecord['safetyDecision']) ?? null,
+              safetyReason: payload.reason ?? null,
+              stoppedReason: payload.stoppedReason ?? null,
+            };
+            nextRecords = [createdRecord, ...prevRecords];
+          } else {
             const updated: FeedingRecord = {
-              ...prev[idx],
+              ...prevRecords[idx],
               ...(nextStatus ? { status: nextStatus } : {}),
               ...(payload.actualAmountKg !== undefined && payload.actualAmountKg !== null
                 ? { actualAmountKg: Number(payload.actualAmountKg) }
                 : {}),
+              ...(payload.requestedAmountKg !== undefined && payload.requestedAmountKg !== null
+                ? { requestedAmountKg: Number(payload.requestedAmountKg) }
+                : {}),
               ...(payload.stoppedReason !== undefined
                 ? { stoppedReason: payload.stoppedReason }
                 : {}),
+              ...(payload.finishedAt !== undefined ? { finishedAt: payload.finishedAt } : {}),
               ...(payload.safetyDecision
                 ? { safetyDecision: payload.safetyDecision as FeedingRecord['safetyDecision'] }
                 : {}),
             };
-            const copy = [...prev];
-            copy[idx] = updated;
-            return copy;
-          });
-
-          if (payload.actualAmountKg !== undefined && payload.actualAmountKg !== null) {
-            const nextDispensed = Number(payload.actualAmountKg) || 0;
-            dispensedKgRef.current = nextDispensed;
-            setDispensedKg(nextDispensed);
+            nextRecords = [...prevRecords];
+            nextRecords[idx] = updated;
           }
+
+          feedingRecordsRef.current = nextRecords;
+          setFeedingRecords(nextRecords);
+          applyDailyFeedingSummary(
+            summarizeTodayFeeding(feedingSchedulesRef.current, nextRecords)
+          );
+          setFeedMeals(
+            buildFeedMealsForToday(
+              feedingSchedulesRef.current,
+              nextRecords,
+              latestAiRecommendationRef.current
+            )
+          );
         }
       }
     );
@@ -837,7 +1015,7 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
       unsubAlertNew();
       socketService.disconnect();
     };
-  }, [isAuthenticated, isOfflineMode]);
+  }, [isAuthenticated, isOfflineMode, applyDailyFeedingSummary]);
 
   // Tham gia room WebSocket theo ao đang chọn
   useEffect(() => {
@@ -986,7 +1164,7 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
       requestedAmountKg: number,
       source: FeedingSource = 'manual',
       scheduleId?: string,
-      note?: string
+      _note?: string
     ): Promise<QuickFeedResult> => {
       if (!selectedPond?.id) {
         return {
@@ -1026,7 +1204,22 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
           source,
         });
 
-        setFeedingRecords((prev) => [record, ...prev]);
+        const nextRecords = [
+          record,
+          ...feedingRecordsRef.current.filter((r) => r.id !== record.id),
+        ];
+        feedingRecordsRef.current = nextRecords;
+        setFeedingRecords(nextRecords);
+        applyDailyFeedingSummary(
+          summarizeTodayFeeding(feedingSchedulesRef.current, nextRecords)
+        );
+        setFeedMeals(
+          buildFeedMealsForToday(
+            feedingSchedulesRef.current,
+            nextRecords,
+            latestAiRecommendationRef.current
+          )
+        );
 
         if (record.safetyDecision === 'blocked' || record.status === 'stopped') {
           return {
@@ -1042,29 +1235,7 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
           };
         }
 
-        const nextDispensed = Number((dispensedKgRef.current + finalKg).toFixed(1));
-        dispensedKgRef.current = nextDispensed;
-        setDispensedKg(nextDispensed);
-        setTargetKg((prevTarget) => Math.max(prevTarget, nextDispensed));
-
-        const newMeal: FeedingMeal = {
-          id: record.id || `meal-quick-${Date.now()}`,
-          time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-          name: `Cữ Cho Ăn Nhanh (${finalKg}kg)`,
-          period: getPeriodFromTime(
-            new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
-          ),
-          status: 'active',
-          feedType: 'Cám số 2 hạt nổi (Quick Feed)',
-          targetKg: finalKg,
-          dispensedKg: Number(record.actualAmountKg) || finalKg,
-          notes:
-            note ||
-            (evaluation.decision === 'adjusted'
-              ? `Đã điều chỉnh an toàn từ ${requestedAmountKg}kg xuống ${finalKg}kg`
-              : 'Đã kiểm duyệt qua Safety Rule Engine (Allowed)'),
-        };
-        setFeedMeals((prev) => [newMeal, ...prev]);
+        void loadPondOperationalDataRef.current(selectedPond.id, { silent: true });
 
         return { success: true, evaluation, record };
       } catch (err: any) {
@@ -1078,7 +1249,7 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
         };
       }
     },
-    [selectedPond?.id, feederDevice?.id, evaluateSafetyBeforeFeed]
+    [selectedPond?.id, feederDevice?.id, evaluateSafetyBeforeFeed, applyDailyFeedingSummary]
   );
 
   /**
@@ -1274,7 +1445,23 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
       void Storage.setJSON(AppConfig.storageKeys.cachedInventory, next);
       return next;
     });
-    setHopperKg((prev) => Math.min(150, prev + kg));
+
+    const maxCap = maxHopperKgRef.current;
+    const feeder = feederDeviceRef.current;
+    const computedNextHopper = Math.min(maxCap, (hopperKgRef.current ?? 0) + kg);
+    hopperKgRef.current = computedNextHopper;
+    setHopperKg(computedNextHopper);
+
+    if (feeder?.id) {
+      void pondService
+        .updateDeviceMetadata(feeder.id, {
+          ...feeder.metadata,
+          hopperKg: computedNextHopper,
+          maxHopperKg: maxCap,
+        })
+        .catch(() => undefined);
+    }
+
     Alert.alert(
       'Xuất Kho Thành Công',
       `Đã xuất 1 bao (${kg}kg) và nạp trực tiếp vào Thùng Cám Hopper máy ăn!`
@@ -1371,9 +1558,16 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
       addExtraMeal,
       dispensedKg,
       targetKg,
+      todayFedKg,
+      todayTargetKg,
+      todayRemainingKg,
+      dispensedSessionsToday,
+      runningSessionsToday,
+      enabledSchedulesTodayCount,
       feederPaused,
       feederRadius,
       hopperKg,
+      maxHopperKg,
       isEmergencyStopped,
       liveFeedingProgress,
       toggleFeederPause,
@@ -1422,9 +1616,16 @@ export function FarmProvider({ children }: { children: React.ReactNode }) {
       addExtraMeal,
       dispensedKg,
       targetKg,
+      todayFedKg,
+      todayTargetKg,
+      todayRemainingKg,
+      dispensedSessionsToday,
+      runningSessionsToday,
+      enabledSchedulesTodayCount,
       feederPaused,
       feederRadius,
       hopperKg,
+      maxHopperKg,
       isEmergencyStopped,
       liveFeedingProgress,
       toggleFeederPause,

@@ -79,6 +79,7 @@ export const Endpoints = {
   feedings: {
     schedules: (pondId: string) => `/ponds/${pondId}/feeding-schedules`,
     scheduleRecommendation: (pondId: string) => `/ponds/${pondId}/feeding-schedules/recommendation`,
+    todaySummary: (pondId: string) => `/ponds/${pondId}/feeding-summary/today`,
     createSchedule: (pondId: string) => `/ponds/${pondId}/feeding-schedules`,
     updateSchedule: (id: string) => `/feeding-schedules/${id}`,
     deleteSchedule: (id: string) => `/feeding-schedules/${id}`,

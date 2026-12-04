@@ -34,10 +34,13 @@ export default function ScreenLiveFeeder() {
     triggerQuickFeed,
     dispensedKg,
     targetKg,
+    dispensedSessionsToday,
+    enabledSchedulesTodayCount,
     feederPaused,
     feederRadius,
     setFeederRadius,
     hopperKg,
+    maxHopperKg,
     isEmergencyStopped,
     liveFeedingProgress,
     toggleFeederPause,
@@ -65,6 +68,10 @@ export default function ScreenLiveFeeder() {
     telemetrySnapshot?: EvaluateSafetyResponse['telemetrySnapshot'] | null;
   }>({ visible: false, reasons: [], telemetrySnapshot: null });
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setSafetyPreview(null);
+  }, [selectedPond?.id]);
 
   useEffect(() => {
     return () => {
@@ -275,15 +282,32 @@ export default function ScreenLiveFeeder() {
   const safeDispensedKg = Number(dispensedKg) || 0;
   const safeTargetKg = Number(targetKg) || 0;
   const percent = safeTargetKg > 0 ? Math.min(100, Math.round((safeDispensedKg / safeTargetKg) * 100)) : 0;
-  const hopperPercent = Math.round(((Number(hopperKg) || 0) / 150) * 100);
+  const safeMaxHopperKg = Number(maxHopperKg) || 70;
+  const hopperPercent =
+    hopperKg !== null && safeMaxHopperKg > 0
+      ? Math.min(100, Math.round((hopperKg / safeMaxHopperKg) * 100))
+      : 0;
+  const isLowHopper = hopperKg !== null && (hopperKg < 5 || hopperPercent < 20);
+  const trendRisk = String(predictedTrends?.riskLevel || 'NORMAL').toUpperCase();
 
   const currentDecision = safetyPreview?.decision || lastSafetyEvaluation?.decision || 'allowed';
   const isFeedBlocked = isEmergencyStopped || currentDecision === 'blocked';
+  const hasAnyTelemetryField = (val: unknown) =>
+    val !== undefined && val !== null && !isNaN(Number(val));
   const hasTelemetry = Boolean(
-    latestTelemetry && latestTelemetry.ph !== undefined && latestTelemetry.ph !== null && !isNaN(Number(latestTelemetry.ph))
+    latestTelemetry &&
+      (hasAnyTelemetryField(latestTelemetry.ph) ||
+        hasAnyTelemetryField(latestTelemetry.dissolvedOxygenMgL) ||
+        hasAnyTelemetryField(latestTelemetry.temperatureC))
   );
-  const doVal = hasTelemetry && latestTelemetry?.dissolvedOxygenMgL !== undefined ? Number(latestTelemetry.dissolvedOxygenMgL) : undefined;
-  const phVal = hasTelemetry && latestTelemetry?.ph !== undefined ? Number(latestTelemetry.ph) : undefined;
+  const doVal =
+    hasTelemetry && hasAnyTelemetryField(latestTelemetry?.dissolvedOxygenMgL)
+      ? Number(latestTelemetry?.dissolvedOxygenMgL)
+      : undefined;
+  const phVal =
+    hasTelemetry && hasAnyTelemetryField(latestTelemetry?.ph)
+      ? Number(latestTelemetry?.ph)
+      : undefined;
 
   const trendsRecommendationText =
     typeof predictedTrends?.recommendation === 'string'
@@ -401,22 +425,19 @@ export default function ScreenLiveFeeder() {
 
           {/* Compact DO 2h Forecast Warning Banner */}
           {predictedTrends &&
-            (predictedTrends.riskLevel === 'WARNING' ||
-              predictedTrends.riskLevel === 'CRITICAL') && (
+            (trendRisk === 'WARNING' || trendRisk === 'CRITICAL') && (
               <View
                 style={[
                   styles.trendsAlertBox,
                   {
-                    backgroundColor:
-                      predictedTrends.riskLevel === 'CRITICAL' ? '#FEF2F2' : '#FFFBEB',
-                    borderColor:
-                      predictedTrends.riskLevel === 'CRITICAL' ? '#FCA5A5' : '#FCD34D',
+                    backgroundColor: trendRisk === 'CRITICAL' ? '#FEF2F2' : '#FFFBEB',
+                    borderColor: trendRisk === 'CRITICAL' ? '#FCA5A5' : '#FCD34D',
                   },
                 ]}>
                 <MaterialIcons
                   name="warning-amber"
                   size={18}
-                  color={predictedTrends.riskLevel === 'CRITICAL' ? '#BA1A1A' : '#B45309'}
+                  color={trendRisk === 'CRITICAL' ? '#BA1A1A' : '#B45309'}
                 />
                 <Text style={styles.trendsAlertText}>
                   <Text style={{ fontWeight: '900' }}>
@@ -490,7 +511,7 @@ export default function ScreenLiveFeeder() {
                   <Text style={[styles.progressKgText, { color: colors.onSurface }]}>
                     {safeDispensedKg.toFixed(1)}
                   </Text>
-                  <Text style={styles.progressTotalText}>/ {safeTargetKg} kg</Text>
+                  <Text style={styles.progressTotalText}>/ {safeTargetKg.toFixed(1)} kg</Text>
                   <View style={[styles.percentBadge, { backgroundColor: '#FFDBCA' }]}>
                     <Text style={styles.percentBadgeText}>{percent}% ĐÃ RẢI</Text>
                   </View>
@@ -499,9 +520,13 @@ export default function ScreenLiveFeeder() {
             </View>
 
             <Text style={[styles.cycleNote, { color: colors.onSurfaceVariant }]}>
+              {enabledSchedulesTodayCount > 0
+                ? `${dispensedSessionsToday}/${enabledSchedulesTodayCount} cữ đã rải hôm nay`
+                : `${dispensedSessionsToday} cữ đã rải hôm nay`}{' '}
+              •{' '}
               {feederPaused
-                ? '⏸ Đang ở chế độ Thủ công • Tạm ngắt lịch tự động'
-                : '⏱ Chu kỳ MQTT: Tốc độ rải 1.5 kg/phút • Kiểm duyệt Safety Rule'}
+                ? '⏸ Chế độ Thủ công (Tạm ngắt lịch tự động)'
+                : '⏱ Chu kỳ MQTT: 1.5 kg/phút'}
             </Text>
 
             {liveFeedingProgress && (
@@ -554,7 +579,16 @@ export default function ScreenLiveFeeder() {
                 </Text>
               </View>
               <Text style={[styles.hopperKgVal, { color: colors.onSurface }]}>
-                {hopperKg} <Text style={{ fontSize: 13, fontWeight: '600' }}>/ 150 kg</Text>
+                {hopperKg !== null ? (
+                  <>
+                    {hopperKg.toFixed(1)}{' '}
+                    <Text style={{ fontSize: 13, fontWeight: '600' }}>/ {safeMaxHopperKg} kg</Text>
+                  </>
+                ) : (
+                  <Text style={{ fontSize: 14, fontWeight: '700', color: colors.onSurfaceVariant }}>
+                    Chưa có dữ liệu
+                  </Text>
+                )}
               </Text>
               <View style={[styles.hopperTrack, { backgroundColor: colors.surfaceContainerHigh }]}>
                 <View
@@ -562,12 +596,16 @@ export default function ScreenLiveFeeder() {
                     styles.hopperFill,
                     {
                       width: `${hopperPercent}%`,
-                      backgroundColor: hopperKg < 30 ? '#BA1A1A' : '#F97316',
+                      backgroundColor: isLowHopper ? '#BA1A1A' : '#F97316',
                     },
                   ]}
                 />
               </View>
-              <Text style={styles.hopperPercentText}>{hopperPercent}% dung tích</Text>
+              <Text style={styles.hopperPercentText}>
+                {hopperKg !== null
+                  ? `${hopperPercent}% dung tích`
+                  : 'Chưa có dữ liệu cảm biến phễu'}
+              </Text>
             </View>
 
             {/* Radius Selector Card */}

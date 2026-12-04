@@ -53,6 +53,11 @@ export default function ScreenFeedingLog() {
     predictedTrends,
     requestAiFeedPrediction,
     feedMeals,
+    todayFedKg,
+    todayTargetKg,
+    todayRemainingKg,
+    dispensedSessionsToday,
+    enabledSchedulesTodayCount,
     updateFeedMeal,
     evaluateSafetyBeforeFeed,
     triggerQuickFeed,
@@ -77,6 +82,10 @@ export default function ScreenFeedingLog() {
     telemetrySnapshot?: EvaluateSafetyResponse['telemetrySnapshot'] | null;
   }>({ visible: false, reasons: [], telemetrySnapshot: null });
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setSafetyPreview(null);
+  }, [selectedPond?.id]);
 
   useEffect(() => {
     return () => {
@@ -120,8 +129,8 @@ export default function ScreenFeedingLog() {
     );
   }
 
-  // Tìm cữ gợi ý AI hoặc cữ chiều
-  const aiMeal = feedMeals.find((m) => m.status === 'ai_suggested' || m.id === 'meal-3') || feedMeals[0];
+  // Tìm cữ gợi ý AI hoặc cữ đầu tiên
+  const aiMeal = feedMeals.find((m) => m.status === 'ai_suggested') || feedMeals[0];
   const aiPredictedKg =
     Number(
       latestAiRecommendation?.safeAllowedAmountKg ??
@@ -158,12 +167,13 @@ export default function ScreenFeedingLog() {
   const aiModelVersion = latestAiRecommendation?.modelVersion || 'v2.0.0';
   const aiExplanation = latestAiRecommendation?.explanation || '';
 
-  // Summary computations
-  const totalTargetKg = feedMeals.reduce((acc, m) => acc + (Number(m.targetKg) || 0), 0);
-  const totalDispensedKg = feedMeals.reduce((acc, m) => acc + (Number(m.dispensedKg) || 0), 0);
-  const remainingKg = Math.max(0, totalTargetKg - totalDispensedKg);
+  // Summary computations (đồng bộ theo quy tắc chuẩn BE/Web/Mobile)
+  const totalTargetKg = Number(todayTargetKg) || 0;
+  const totalDispensedKg = Number(todayFedKg) || 0;
+  const remainingKg = Number(todayRemainingKg) || 0;
   const overallPercent =
-    totalTargetKg > 0 ? Math.round((totalDispensedKg / totalTargetKg) * 100) : 0;
+    totalTargetKg > 0 ? Math.min(100, Math.round((totalDispensedKg / totalTargetKg) * 100)) : 0;
+  const trendRisk = String(predictedTrends?.riskLevel || 'NORMAL').toUpperCase();
 
   const handlePredictAi = async () => {
     if (isPredictingAi) return;
@@ -227,15 +237,14 @@ export default function ScreenFeedingLog() {
   };
 
   const handleAiKeep = () => {
-    if (aiMeal) {
-      updateFeedMeal(aiMeal.id, {
-        isAiAccepted: false,
-        notes: `Giữ nguyên định mức ${aiMeal.targetKg}kg theo quyết định tại bờ ao`,
-      });
-    }
+    if (!aiMeal) return;
+    updateFeedMeal(aiMeal.id, {
+      isAiAccepted: false,
+      notes: `Giữ nguyên định mức ${aiMeal.targetKg}kg theo quyết định tại bờ ao`,
+    });
     Alert.alert(
       'Giữ Nguyên Khẩu Phần',
-      `Đã lưu khẩu phần ${aiMeal?.targetKg ?? 25} kg theo quyết định của người nuôi.`
+      `Đã lưu khẩu phần ${aiMeal.targetKg} kg theo quyết định của người nuôi.`
     );
   };
 
@@ -457,7 +466,9 @@ export default function ScreenFeedingLog() {
               <View style={[styles.badgePill, { backgroundColor: colors.secondaryContainer }]}>
                 <View style={[styles.dot, { backgroundColor: colors.secondary }]} />
                 <Text style={[styles.badgeText, { color: colors.onSecondaryContainer }]}>
-                  {`${feedMeals.length} Cữ ăn`}
+                  {enabledSchedulesTodayCount > 0
+                    ? `${dispensedSessionsToday}/${enabledSchedulesTodayCount} Cữ đã rải`
+                    : `${dispensedSessionsToday} Cữ đã rải`}
                 </Text>
               </View>
             </View>
@@ -523,15 +534,15 @@ export default function ScreenFeedingLog() {
                 styles.trendsBanner,
                 {
                   backgroundColor:
-                    predictedTrends.riskLevel === 'CRITICAL'
+                    trendRisk === 'CRITICAL'
                       ? '#FEF2F2'
-                      : predictedTrends.riskLevel === 'WARNING'
+                      : trendRisk === 'WARNING'
                       ? '#FFFBEB'
                       : '#F0FDF4',
                   borderColor:
-                    predictedTrends.riskLevel === 'CRITICAL'
+                    trendRisk === 'CRITICAL'
                       ? '#FECACA'
-                      : predictedTrends.riskLevel === 'WARNING'
+                      : trendRisk === 'WARNING'
                       ? '#FDE68A'
                       : '#86EFAC',
                 },
@@ -540,16 +551,15 @@ export default function ScreenFeedingLog() {
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
                   <MaterialIcons
                     name={
-                      predictedTrends.riskLevel === 'CRITICAL' ||
-                      predictedTrends.riskLevel === 'WARNING'
+                      trendRisk === 'CRITICAL' || trendRisk === 'WARNING'
                         ? 'warning-amber'
                         : 'insights'
                     }
                     size={18}
                     color={
-                      predictedTrends.riskLevel === 'CRITICAL'
+                      trendRisk === 'CRITICAL'
                         ? '#BA1A1A'
-                        : predictedTrends.riskLevel === 'WARNING'
+                        : trendRisk === 'WARNING'
                         ? '#B45309'
                         : '#006E2D'
                     }
@@ -558,7 +568,7 @@ export default function ScreenFeedingLog() {
                 </View>
                 <View style={styles.trendsBadge}>
                   <Text style={styles.trendsBadgeText}>
-                    {predictedTrends.riskLevel || 'NORMAL'}
+                    {trendRisk}
                   </Text>
                 </View>
               </View>
@@ -770,7 +780,7 @@ export default function ScreenFeedingLog() {
                 </Pressable>
               </View>
 
-              {aiMeal?.isAiAccepted === undefined && (
+              {aiMeal && aiMeal.isAiAccepted === undefined && (
                 <Pressable
                   onPress={handleAiKeep}
                   style={({ pressed }) => [
@@ -778,7 +788,7 @@ export default function ScreenFeedingLog() {
                     { opacity: pressed ? 0.85 : 1 },
                   ]}>
                   <Text style={styles.btnAiKeepText}>
-                    Giữ nguyên định mức ({aiMeal?.targetKg ?? 25} kg)
+                    Giữ nguyên định mức ({aiMeal.targetKg} kg)
                   </Text>
                 </Pressable>
               )}

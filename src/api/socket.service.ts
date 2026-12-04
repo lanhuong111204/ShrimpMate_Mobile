@@ -29,11 +29,14 @@ export interface TelemetrySocketPayload {
 export interface FeederStatusSocketPayload {
   pondId?: string;
   recordId?: string;
+  id?: string;
+  scheduleId?: string | null;
   deviceId?: string;
   deviceUid?: string;
   status?: string;
   mode?: string;
   command?: string;
+  hopperKg?: number;
   requestedAmountKg?: number;
   actualAmountKg?: number | null;
   feedAmountKg?: number;
