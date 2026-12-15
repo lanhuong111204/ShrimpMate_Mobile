@@ -11,11 +11,11 @@ on:
         description: "GitHub macOS runner pool"
         type: choice
         required: false
-        default: "macos-15-intel"
+        default: "macos-26-intel"
         options:
+          - "macos-26-intel"
+          - "macos-26"
           - "macos-15-intel"
-          - "macos-14"
-          - "macos-15"
           - "macos-latest"
   push:
     branches: [main]
@@ -27,13 +27,23 @@ on:
 
 jobs:
   build-ios-ipa:
-    name: Build Unsigned iOS IPA (${{ inputs.runner || 'macos-15-intel' }})
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    name: Build Unsigned iOS IPA (${{ inputs.runner || 'macos-26-intel' }})
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     env:
       API_URL: ${{ inputs.api_url || 'https://api.34.87.11.123.nip.io' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          XCODE_26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort | tail -n 1 || true)
+          if [ -n "$XCODE_26" ]; then
+            sudo xcode-select -s "$XCODE_26/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep iphoneos || true
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -63,6 +73,7 @@ jobs:
 
       - name: Build Release .app (Unsigned)
         run: |
+          set -o pipefail
           WORKSPACE=$(find ios -maxdepth 1 -name "*.xcworkspace" | head -n 1)
           if [ -z "$WORKSPACE" ]; then
             echo "ERROR: No .xcworkspace found in ios/"
@@ -70,7 +81,7 @@ jobs:
           fi
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
           echo "Building workspace=$WORKSPACE scheme=$SCHEME"
-          xcodebuild \
+          if ! xcodebuild \
             -workspace "$WORKSPACE" \
             -scheme "$SCHEME" \
             -configuration Release \
@@ -79,7 +90,11 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            clean build
+            clean build 2>&1 | tee ios/xcodebuild.log; then
+            echo "=== XCODEBUILD ERROR SUMMARY ==="
+            grep -E "(: error:|fatal error:|BUILD FAILED|Command .* failed)" ios/xcodebuild.log | tail -n 80 || true
+            exit 1
+          fi
 
       - name: Package ShrimpMate-unsigned.ipa
         run: |
