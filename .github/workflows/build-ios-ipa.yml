@@ -7,6 +7,16 @@ on:
         description: "Backend API URL (also used for Socket.IO)"
         required: false
         default: "https://api.34.87.11.123.nip.io"
+      runner:
+        description: "GitHub macOS runner pool"
+        type: choice
+        required: false
+        default: "macos-15-intel"
+        options:
+          - "macos-15-intel"
+          - "macos-14"
+          - "macos-15"
+          - "macos-latest"
   push:
     branches: [main]
     paths:
@@ -17,8 +27,8 @@ on:
 
 jobs:
   build-ios-ipa:
-    name: Build Unsigned iOS IPA (macos-15)
-    runs-on: macos-15
+    name: Build Unsigned iOS IPA (${{ inputs.runner || 'macos-15-intel' }})
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     env:
       API_URL: ${{ inputs.api_url || 'https://api.34.87.11.123.nip.io' }}
     steps:
