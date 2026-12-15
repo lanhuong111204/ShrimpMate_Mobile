@@ -13,7 +13,7 @@ SplashScreen.preventAutoHideAsync();
 
 function RootNavigator() {
   const { isAuthenticated, isLoading, isFirstLogin } = useAuth();
-  const segments = useSegments();
+  const segments = useSegments() as string[];
   const router = useRouter();
 
   useEffect(() => {
@@ -21,8 +21,8 @@ function RootNavigator() {
 
     const inAuthGroup = segments[0] === '(auth)';
     const isFarmSetup = segments[1] === 'farm-setup';
-    const isFirstChangePassword = (segments[1] as string) === 'first-change-password';
-    const isLoginScreen = (segments[1] as string) === 'login';
+    const isFirstChangePassword = segments[1] === 'first-change-password';
+    const isLoginScreen = segments[1] === 'login';
 
     if (!isAuthenticated && !inAuthGroup) {
       router.replace('/(auth)/login');
