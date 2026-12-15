@@ -1,0 +1,92 @@
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: "Backend API URL (also used for Socket.IO)"
+        required: false
+        default: "https://api.34.87.11.123.nip.io"
+  push:
+    branches: [main]
+    paths:
+      - "app.json"
+      - "package.json"
+      - "src/**"
+      - ".github/workflows/build-ios-ipa.yml"
+
+jobs:
+  build-ios-ipa:
+    name: Build Unsigned iOS IPA (macos-15)
+    runs-on: macos-15
+    env:
+      API_URL: ${{ inputs.api_url || 'https://api.34.87.11.123.nip.io' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Configure production API & Socket URLs
+        run: |
+          CLEAN_URL="${API_URL%/}"
+          cat <<EOF > .env
+          EXPO_PUBLIC_API_URL=${CLEAN_URL}
+          EXPO_PUBLIC_SOCKET_URL=${CLEAN_URL}
+          EOF
+          cat .env
+
+      - name: Run Expo Prebuild (iOS)
+        run: npx expo prebuild --platform ios --clean --non-interactive
+
+      - name: Install CocoaPods dependencies
+        run: |
+          cd ios
+          pod install --repo-update
+
+      - name: Build Release .app (Unsigned)
+        run: |
+          WORKSPACE=$(find ios -maxdepth 1 -name "*.xcworkspace" | head -n 1)
+          if [ -z "$WORKSPACE" ]; then
+            echo "ERROR: No .xcworkspace found in ios/"
+            exit 1
+          fi
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME"
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package ShrimpMate-unsigned.ipa
+        run: |
+          APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: Built .app bundle not found!"
+            exit 1
+          fi
+          echo "Found app bundle: $APP_PATH"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry ShrimpMate-unsigned.ipa Payload
+          ls -lh ShrimpMate-unsigned.ipa
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShrimpMate-iOS-unsigned-ipa
+          path: ShrimpMate-unsigned.ipa
+          retention-days: 30
